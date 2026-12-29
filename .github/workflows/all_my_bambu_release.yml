@@ -1,4 +1,5 @@
 name: ALL-MY-BAMBU-CHANGES release
+run-name: ${{ inputs.attempt > 1 && format('Waiting for a free Mac, {0}, try {1}', inputs.macos, inputs.attempt) || (inputs.tag || github.ref_type == 'tag') && format('Release {0}', inputs.tag || github.ref_name) || 'Test build' }}
 
 # Builds this branch as installers for Windows, macOS and Linux and publishes them as a GitHub
 # release. It publishes only when run by hand with a release tag, or when a tag that starts with
@@ -119,6 +120,20 @@ jobs:
           cmakeVersion: '~4.3.0'
 
       - uses: microsoft/setup-msbuild@v3
+
+      # Bambu's build fetches Node.js itself, but unpacking it fails on this machine. It uses this copy.
+      - name: Get Node.js
+        shell: pwsh
+        run: |
+          $cmake = Get-Content src/slic3r/GUI/DeviceWeb/CMakeLists.txt -Raw
+          $ver = [regex]::Match($cmake, 'NODE_VERSION "(.*?)"').Groups[1].Value
+          $hash = [regex]::Match($cmake, '(?s)win-x64.*?NODE_HASH "(.*?)"').Groups[1].Value
+          $zip = Join-Path $env:RUNNER_TEMP 'node.zip'
+          curl.exe -fsSL --retry 5 --retry-all-errors --retry-delay 15 -o $zip "https://nodejs.org/dist/v$ver/node-v$ver-win-x64.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'Node.js download failed.' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $hash) { throw 'Node.js does not match its SHA256.' }
+          & "C:/Program Files/7-Zip/7z.exe" x $zip "-o${{ github.workspace }}\..\node-cache" -y -bso0
+          if (-not (Test-Path "${{ github.workspace }}\..\node-cache\node-v$ver-win-x64\node.exe")) { throw 'node.exe is missing.' }
 
       # The same steps as in build_bambu.yml.
       - name: Build
@@ -252,7 +267,8 @@ jobs:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(inputs.macos == 'arm64' && '["arm64"]' || inputs.macos == 'x86_64' && '["x86_64"]' || '["arm64", "x86_64"]') }}
-    runs-on: macos-15
+    # Bambu's own builds use the same machines. Those for Apple silicon are often all busy.
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -260,6 +276,14 @@ jobs:
       - uses: lukka/get-cmake@latest
         with:
           cmakeVersion: '~3.31.0'
+
+      # The same fix as in build_deps.yml.
+      - name: Fix Homebrew's Python
+        if: matrix.arch == 'x86_64'
+        run: |
+          find /usr/local/bin -lname '*/Library/Frameworks/Python.framework/*' -delete
+          sudo rm -rf /Library/Frameworks/Python.framework/
+          brew install --force python3 && brew unlink python3 && brew unlink python3 && brew link --overwrite python3
 
       - name: Install tools
         run: brew install automake texinfo nasm yasm x264
@@ -318,9 +342,7 @@ jobs:
             sleep 60
           done
 
-      # An Intel program needs Rosetta here, so only the Apple silicon one is started.
       - name: Check that the program starts
-        if: matrix.arch == 'arm64'
         timeout-minutes: 5
         run: |
           code=0
@@ -362,6 +384,8 @@ jobs:
           gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs" --paginate --jq '.jobs[]
             | select((.name | startswith("macOS: ")) and .conclusion == "cancelled")
             | [.id, (.name | ltrimstr("macOS: "))] | @tsv' > cancelled.txt
+          # Wait a while, so that a busy day does not fill the list of runs with failed tries.
+          [ ! -s cancelled.txt ] || sleep 900
           while IFS=$'\t' read -r id arch; do
             notes=$(gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message')
             [[ "$notes" == *"not acquired by Runner"* ]] || continue
