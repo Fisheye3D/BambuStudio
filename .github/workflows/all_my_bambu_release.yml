@@ -1,8 +1,9 @@
 name: ALL-MY-BAMBU-CHANGES release
 
-# Builds this branch for Windows x64 and adds the zip to a GitHub release. It publishes only when
-# run by hand with a release tag, or when a tag that starts with fisheye3d-v is pushed (making a
-# release with a new tag does that). A change to this file builds as a test and publishes nothing.
+# Builds this branch as installers for Windows, macOS and Linux and publishes them as a GitHub
+# release. It publishes only when run by hand with a release tag, or when a tag that starts with
+# fisheye3d-v is pushed. A change to this file or to the installer builds everything as a test and
+# publishes nothing. A run for a tag that has a release already adds its files to that release.
 on:
   push:
     branches:
@@ -11,10 +12,14 @@ on:
       - 'fisheye3d-v*'
     paths:
       - '.github/workflows/all_my_bambu_release.yml'
+      - 'packaging/fisheye3d/installer.nsi'
   workflow_dispatch:
     inputs:
       tag:
         description: 'Release tag, such as fisheye3d-v1. Leave empty to only test the build.'
+        default: ''
+      from_run:
+        description: 'Publish the files of this earlier run (its number) instead of building again'
         default: ''
 
 permissions:
@@ -24,17 +29,21 @@ env:
   TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          [[ -z "$TAG" || "$TAG" =~ ^fisheye3d-v[0-9A-Za-z.-]+$ ]] || { echo "::error::The tag must look like fisheye3d-v1"; exit 1; }
+
   deps:
     name: 'Windows: build libraries'
+    needs: check
+    if: ${{ !inputs.from_run }}
     runs-on: windows-latest
     outputs:
       key: ${{ steps.key.outputs.key }}
     steps:
-      - name: Check the tag
-        shell: bash
-        run: |
-          [[ -z "$TAG" || "$TAG" =~ ^fisheye3d-v[0-9A-Za-z.-]+$ ]] || { echo "::error::The tag must look like fisheye3d-v1"; exit 1; }
-
       - uses: actions/checkout@v7
 
       - id: key
@@ -71,10 +80,13 @@ jobs:
           path: deps/build/BambuStudio_dep
           key: ${{ steps.key.outputs.key }}
 
-  app:
-    name: 'Windows: build Bambu Studio'
+  windows:
+    name: 'Windows: build installer'
     needs: deps
     runs-on: windows-latest
+    env:
+      NSIS_VERSION: '3.13'
+      NSIS_SHA256: BA63DFFC4410EE89193E1CB5A41989991BD77C61068DA17E3156D136B7B0B3D8
     steps:
       - uses: actions/checkout@v7
 
@@ -98,51 +110,257 @@ jobs:
           cmake --build . --target install --config Release -- -m
           exit $LASTEXITCODE
 
-      # A missing DLL ends the program with a negative exit code.
-      - name: Check that the program starts
+      # The program needs the Visual C++ runtime, which not every PC has.
+      - name: Add the Visual C++ runtime
         shell: pwsh
-        timeout-minutes: 5
         run: |
-          $p = Start-Process install-dir\bambu-studio.exe -ArgumentList '--help' -Wait -PassThru
-          "Exit code: $($p.ExitCode)"
-          if ($p.ExitCode -lt 0) { exit 1 }
-          exit 0
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
+          if (-not $crt) { throw 'The Visual C++ runtime was not found.' }
+          Copy-Item "$($crt.FullName)\*.dll" install-dir
 
-      - name: Pack
+      - name: Make the installer
         shell: pwsh
         run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'nsis.zip'
+          curl.exe -fsSL --retry 5 --retry-all-errors --retry-delay 15 -o $zip "https://downloads.sourceforge.net/project/nsis/NSIS%203/$env:NSIS_VERSION/nsis-$env:NSIS_VERSION.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS download failed.' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:NSIS_SHA256) { throw 'NSIS does not match its pinned SHA256.' }
+          Expand-Archive $zip $env:RUNNER_TEMP
           $ver = [regex]::Match((Get-Content version.inc -Raw), 'set\(SLIC3R_VERSION "(.*?)"\)').Groups[1].Value
-          $label = if ($env:TAG) { $env:TAG } else { 'test' }
-          Rename-Item install-dir BambuStudio
-          & "C:/Program Files/7-Zip/7z.exe" a -tzip "BambuStudio_Windows_V${ver}_$label.zip" BambuStudio
+          mkdir out
+          & "$env:RUNNER_TEMP\nsis-$env:NSIS_VERSION\makensis.exe" /V2 "/DSOURCE=$pwd\install-dir" "/DOUTPUT=$pwd\out\BambuStudio-Fisheye3D_Windows_V${ver}_x64_Installer.exe" "/DVERSION=$ver" packaging\fisheye3d\installer.nsi
           exit $LASTEXITCODE
+
+      # Kept even when the check below fails. Publishing only takes names that start with fisheye3d-.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unchecked-windows
+          path: out/*
+          if-no-files-found: error
+          retention-days: 3
+
+      # A missing DLL ends the program with a negative exit code.
+      - name: Install, start and uninstall
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $setup = Start-Process -Wait -PassThru -FilePath (Get-Item out\*.exe).FullName -ArgumentList '/S'
+          if ($setup.ExitCode -ne 0) { throw "The installer ended with code $($setup.ExitCode)." }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BambuStudio-Fisheye3D'
+          $tree = (Get-ItemProperty $key).InstallLocation
+          foreach ($file in 'bambu-studio.exe', 'BambuStudio.dll', 'vcruntime140.dll', 'resources\profiles\BBL.json') {
+            if (-not (Test-Path (Join-Path $tree $file))) { throw "$file is not in $tree." }
+          }
+          $p = Start-Process -Wait -PassThru -FilePath (Join-Path $tree 'bambu-studio.exe') -ArgumentList '--help'
+          "Exit code: $($p.ExitCode)"
+          if ($p.ExitCode -lt 0) { throw 'The program does not start.' }
+          Start-Process -Wait -FilePath (Join-Path $tree 'uninstall.exe') -ArgumentList '/S'
+          $deadline = (Get-Date).AddMinutes(10)
+          while (((Test-Path $key) -or (Test-Path $tree)) -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+          if ((Test-Path $key) -or (Test-Path $tree)) { throw 'The uninstaller left something behind.' }
 
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-zip
-          path: BambuStudio_Windows_*.zip
+          name: fisheye3d-windows
+          path: out/*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
 
+  linux:
+    name: 'Linux: build AppImage'
+    needs: check
+    if: ${{ !inputs.from_run }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install tools
+        run: |
+          sudo ./BuildLinux.sh -ur
+          sudo chown "$USER" -R ./
+
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: deps/build/destdir
+          key: all-my-bambu-linux-x64-${{ hashFiles('deps/**') }}
+
+      # The same steps as in build_deps.yml and build_bambu.yml.
+      - name: Build libraries
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          ./BuildLinux.sh -dfr
+          find deps/build -mindepth 1 -maxdepth 1 ! -name destdir -exec rm -rf {} +
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: deps/build/destdir
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Build
+        run: |
+          ./BuildLinux.sh -isfr
+          mkdir out
+          version=$(sed -n 's/^set(SLIC3R_VERSION "\(.*\)")$/\1/p' version.inc)
+          mv build/BambuStudio_ubu64.AppImage "out/BambuStudio-Fisheye3D_Linux_V${version}_x86_64.AppImage"
+
+      # Codes from 126 up mean that it could not start or that it crashed.
+      - name: Check that the program starts
+        timeout-minutes: 5
+        run: |
+          code=0
+          out/*.AppImage --appimage-extract-and-run --help || code=$?
+          echo "Exit code: $code"
+          [ "$code" -lt 126 ]
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fisheye3d-linux
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    name: 'macOS: ${{ matrix.arch }}'
+    needs: check
+    if: ${{ !inputs.from_run }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      # Bambu's own builds use this version too.
+      - uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: '~3.31.0'
+
+      - name: Install tools
+        run: brew install automake texinfo nasm yasm x264
+
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: deps/build/${{ matrix.arch }}/BambuStudio_deps
+          key: all-my-bambu-macos15-${{ matrix.arch }}-${{ hashFiles('deps/**') }}
+
+      # The same steps as in build_deps.yml and build_bambu.yml, for one kind of Mac at a time.
+      - name: Build libraries
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          brew uninstall --ignore-dependencies zstd
+          ./BuildMac.sh -d -x -a ${{ matrix.arch }} -t 10.15 -1
+          find deps/build/${{ matrix.arch }} -mindepth 1 -maxdepth 1 ! -name BambuStudio_deps -exec rm -rf {} +
+          brew install zstd
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: deps/build/${{ matrix.arch }}/BambuStudio_deps
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Build
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: 3
+        run: ./BuildMac.sh -s -x -a ${{ matrix.arch }} -t 10.15
+
+      # Its own name and identifier keep it from replacing the official Bambu Studio. The signature is
+      # ad hoc, which Apple silicon needs to run it at all; it names no developer.
+      - name: Package
+        run: |
+          mkdir -p dmg out
+          app=dmg/BambuStudio-Fisheye3D.app
+          ditto build/${{ matrix.arch }}/BambuStudio/BambuStudio.app "$app"
+          test -f "$app/Contents/Resources/profiles/BBL.json"
+          plist="$app/Contents/Info.plist"
+          for entry in 'CFBundleIdentifier com.fisheye3d.BambuStudio' 'CFBundleName Bambu Studio Fisheye3D' 'CFBundleDisplayName Bambu Studio Fisheye3D'; do
+            /usr/libexec/PlistBuddy -c "Set :$entry" "$plist" ||
+              /usr/libexec/PlistBuddy -c "Add :${entry/ / string }" "$plist"
+          done
+          codesign --force --deep --sign - "$app"
+          codesign --verify --strict "$app"
+          ln -s /Applications dmg/Applications
+          version=$(sed -n 's/^set(SLIC3R_VERSION "\(.*\)")$/\1/p' version.inc)
+          name=${{ matrix.arch == 'arm64' && 'AppleSilicon' || 'Intel' }}
+          size=$(( $(du -sk dmg | cut -f1) / 1024 * 6 / 5 + 50 ))
+          # hdiutil sometimes fails with "Resource busy".
+          for try in 1 2 3; do
+            hdiutil create -volname 'Bambu Studio Fisheye3D' -srcfolder dmg -size "${size}m" -ov -format UDZO \
+              "out/BambuStudio-Fisheye3D_Mac_V${version}_$name.dmg" && break
+            [ "$try" -lt 3 ] || exit 1
+            sleep 60
+          done
+
+      # An Intel program needs Rosetta here, so only the Apple silicon one is started.
+      - name: Check that the program starts
+        if: matrix.arch == 'arm64'
+        timeout-minutes: 5
+        run: |
+          code=0
+          dmg/BambuStudio-Fisheye3D.app/Contents/MacOS/BambuStudio --help || code=$?
+          echo "Exit code: $code"
+          [ "$code" -lt 126 ]
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fisheye3d-macos-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # Publishes whatever was built, so one failed platform does not hold back the others.
   publish:
-    name: Add the zip to the release
-    needs: app
-    if: ${{ inputs.tag != '' || github.ref_type == 'tag' }}
+    name: Publish release
+    needs: [check, windows, linux, macos]
+    if: ${{ always() && needs.check.result == 'success' && (inputs.tag || github.ref_type == 'tag') }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
+      checks: read
       contents: write
+    # One at a time: runs for the same tag share a release.
+    concurrency:
+      group: all-my-bambu-release
+      cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      FROM_RUN: ${{ inputs.from_run }}
     steps:
+      # GitHub also counts a Mac job that found no free machine as cancelled.
+      - name: Stop if a person cancelled the run
+        run: |
+          gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs" --paginate \
+            --jq '.jobs[] | select(.conclusion == "cancelled") | .id' > cancelled.txt
+          while IFS= read -r id; do
+            notes=$(gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message')
+            [[ "$notes" == *"not acquired by Runner"* ]] || { echo "::error::Job $id was cancelled, so nothing is published."; exit 1; }
+          done < cancelled.txt
+
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: packaging/fisheye3d
+
       - uses: actions/download-artifact@v8
         with:
-          name: windows-zip
+          run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
+          pattern: fisheye3d-*
+          merge-multiple: true
+          path: out
 
       - name: Publish
         run: |
+          test -n "$(ls out)"
           if ! gh release view "$TAG" > /dev/null 2>&1; then
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" \
-              --notes "Bambu Studio for Windows with all my changes. Unzip it and run bambu-studio.exe."
+            # The tag goes on the code that was built.
+            commit=$GITHUB_SHA
+            if [ -n "$FROM_RUN" ]; then commit=$(gh api "repos/$GH_REPO/actions/runs/$FROM_RUN" --jq .head_sha); fi
+            gh release create "$TAG" --target "$commit" --latest --title "Bambu Studio Fisheye3D (${TAG#fisheye3d-})" \
+              --notes-file packaging/fisheye3d/release-notes.md
           fi
-          gh release upload "$TAG" --clobber -- BambuStudio_Windows_*.zip
+          gh release upload "$TAG" --clobber -- out/*
