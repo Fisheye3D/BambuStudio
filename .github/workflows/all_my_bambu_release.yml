@@ -335,7 +335,7 @@ jobs:
     name: 'macOS: retry when no machine was free'
     needs: macos
     # always(), because GitHub counts a dropped job as cancelled and !cancelled() would skip this.
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && !contains(fromJSON('["success", "skipped"]'), needs.macos.result) }}
+    if: ${{ always() && !contains(fromJSON('["success", "skipped"]'), needs.macos.result) }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
