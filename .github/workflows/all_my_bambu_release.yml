@@ -405,10 +405,15 @@ jobs:
         run: |
           test -n "$(ls out)"
           if ! gh release view "$TAG" > /dev/null 2>&1; then
-            # The tag goes on the code that was built.
-            commit=$GITHUB_SHA
-            if [ -n "$FROM_RUN" ]; then commit=$(gh api "repos/$GH_REPO/actions/runs/$FROM_RUN" --jq .head_sha); fi
-            gh release create "$TAG" --target "$commit" --prerelease --title "Bambu Studio Fisheye3D (${TAG##*-Build-})" \
+            # The tag goes on the branch, because GitHub refuses to tag an older commit whose workflow
+            # files differ from it. The program's own code must be the same as in the build.
+            if [ -n "$FROM_RUN" ]; then
+              built=$(gh api "repos/$GH_REPO/actions/runs/$FROM_RUN" --jq .head_sha)
+              changed=$(gh api "repos/$GH_REPO/compare/$built...$GITHUB_SHA" --jq '.files[].filename' |
+                grep -vE '^(README\.md|\.github/|packaging/fisheye3d/)' || true)
+              [ -z "$changed" ] || { echo "::error::Changed since that build: $changed"; exit 1; }
+            fi
+            gh release create "$TAG" --target "$GITHUB_REF_NAME" --prerelease --title "Bambu Studio Fisheye3D (${TAG##*-Build-})" \
               --notes-file packaging/fisheye3d/release-notes.md
           fi
           gh release upload "$TAG" --clobber -- out/*

@@ -4,6 +4,10 @@
 > [!IMPORTANT]
 > This branch is an **unofficial** build of Bambu Studio with my own fixes and additions. It is not made or supported by Bambu Lab. For the official version, use [bambulab/BambuStudio](https://github.com/bambulab/BambuStudio). If something goes wrong with this version, check whether the official one does it too before you report it to Bambu Lab.
 
+## Download
+
+[Download the Windows installer](https://github.com/Fisheye3D/BambuStudio/releases): under the newest release's **Assets**, take the file that ends in `_Installer.exe`. It is for 64-bit Windows and unsigned, so Windows may warn you. It installs next to the official Bambu Studio and uses the same settings and presets.
+
 ## Fixes
 
 - **Support interface filament** ([#13835](https://github.com/bambulab/BambuStudio/pull/13835)): With "Avoid interface filament for base" on, the base of the support no longer prints with the interface filament.
