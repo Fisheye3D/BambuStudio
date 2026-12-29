@@ -1,0 +1,148 @@
+name: ALL-MY-BAMBU-CHANGES release
+
+# Builds this branch for Windows x64 and adds the zip to a GitHub release. It publishes only when
+# run by hand with a release tag, or when a tag that starts with fisheye3d-v is pushed (making a
+# release with a new tag does that). A change to this file builds as a test and publishes nothing.
+on:
+  push:
+    branches:
+      - ALL-MY-BAMBU-CHANGES
+    tags:
+      - 'fisheye3d-v*'
+    paths:
+      - '.github/workflows/all_my_bambu_release.yml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, such as fisheye3d-v1. Leave empty to only test the build.'
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+
+jobs:
+  deps:
+    name: 'Windows: build libraries'
+    runs-on: windows-latest
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - name: Check the tag
+        shell: bash
+        run: |
+          [[ -z "$TAG" || "$TAG" =~ ^fisheye3d-v[0-9A-Za-z.-]+$ ]] || { echo "::error::The tag must look like fisheye3d-v1"; exit 1; }
+
+      - uses: actions/checkout@v7
+
+      - id: key
+        shell: bash
+        run: echo "key=all-my-bambu-windows-x64-${{ hashFiles('deps/**') }}" >> "$GITHUB_OUTPUT"
+
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: deps/build/BambuStudio_dep
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: microsoft/setup-msbuild@v3
+
+      # The same steps as in build_deps.yml.
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          choco install strawberryperl
+          choco install pkgconfiglite
+          mkdir deps\build\BambuStudio_dep
+          cd deps\build
+          cmake ../ -G "Visual Studio 18 2026" -A x64 -DDESTDIR="./BambuStudio_dep" -DCMAKE_BUILD_TYPE=Release -DDEP_DEBUG=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild /m ALL_BUILD.vcxproj
+          exit $LASTEXITCODE
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: deps/build/BambuStudio_dep
+          key: ${{ steps.key.outputs.key }}
+
+  app:
+    name: 'Windows: build Bambu Studio'
+    needs: deps
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/cache/restore@v6
+        with:
+          path: deps/build/BambuStudio_dep
+          key: ${{ needs.deps.outputs.key }}
+          fail-on-cache-miss: true
+
+      - uses: microsoft/setup-msbuild@v3
+
+      # The same steps as in build_bambu.yml.
+      - name: Build
+        shell: pwsh
+        run: |
+          choco install pkgconfiglite
+          mkdir build
+          cd build
+          cmake .. -G "Visual Studio 18 2026" -A x64 -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 -DCMAKE_PREFIX_PATH="${{ github.workspace }}\deps\build\BambuStudio_dep\usr\local" -DCMAKE_INSTALL_PREFIX="../install-dir" -DCMAKE_BUILD_TYPE=Release -DWIN10SDK_PATH="C:/Program Files (x86)/Windows Kits/10/Include/10.0.22000.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build . --target install --config Release -- -m
+          exit $LASTEXITCODE
+
+      # A missing DLL ends the program with a negative exit code.
+      - name: Check that the program starts
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $p = Start-Process install-dir\bambu-studio.exe -ArgumentList '--help' -Wait -PassThru
+          "Exit code: $($p.ExitCode)"
+          if ($p.ExitCode -lt 0) { exit 1 }
+          exit 0
+
+      - name: Pack
+        shell: pwsh
+        run: |
+          $ver = [regex]::Match((Get-Content version.inc -Raw), 'set\(SLIC3R_VERSION "(.*?)"\)').Groups[1].Value
+          $label = if ($env:TAG) { $env:TAG } else { 'test' }
+          Rename-Item install-dir BambuStudio
+          & "C:/Program Files/7-Zip/7z.exe" a -tzip "BambuStudio_Windows_V${ver}_$label.zip" BambuStudio
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-zip
+          path: BambuStudio_Windows_*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Add the zip to the release
+    needs: app
+    if: ${{ inputs.tag != '' || github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-zip
+
+      - name: Publish
+        run: |
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" \
+              --notes "Bambu Studio for Windows with all my changes. Unzip it and run bambu-studio.exe."
+          fi
+          gh release upload "$TAG" --clobber -- BambuStudio_Windows_*.zip
