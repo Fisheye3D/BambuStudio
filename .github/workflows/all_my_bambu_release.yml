@@ -1,8 +1,8 @@
 name: ALL-MY-BAMBU-CHANGES release
-run-name: ${{ inputs.attempt > 1 && format('Waiting for a free Mac, {0}, try {1}', inputs.macos, inputs.attempt) || (inputs.tag || github.ref_type == 'tag') && format('Release {0}', inputs.tag || github.ref_name) || 'Test build' }}
+run-name: ${{ (inputs.tag || github.ref_type == 'tag') && format('Release {0}', inputs.tag || github.ref_name) || 'Test build' }}
 
-# Builds this branch as installers for Windows, macOS and Linux and publishes them as a GitHub
-# release. It publishes only when run by hand with a release tag, or when a tag that starts with
+# Builds this branch as a Windows installer and publishes it as a GitHub release. macOS and Linux are
+# off unless they are chosen. It publishes only when run by hand with a release tag, or when a tag that starts with
 # fisheye3d-v is pushed. Run by hand without a tag, it builds as a test and publishes nothing. A run
 # for a tag that has a release already adds its files to that release.
 on:
@@ -22,15 +22,11 @@ on:
         description: 'macOS'
         type: choice
         options: [both, arm64, x86_64, none]
-        default: both
-      attempt:
-        description: 'Filled in by automatic Mac retries'
-        type: number
-        default: 1
+        default: none
       linux:
         description: 'Linux'
         type: boolean
-        default: true
+        default: false
       from_run:
         description: 'Also publish the files of this earlier run (its number)'
         default: ''
@@ -207,7 +203,7 @@ jobs:
   linux:
     name: 'Linux: build AppImage'
     needs: check
-    if: ${{ github.event_name == 'push' || inputs.linux }}
+    if: ${{ inputs.linux }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -262,7 +258,7 @@ jobs:
   macos:
     name: 'macOS: ${{ matrix.arch }}'
     needs: check
-    if: ${{ github.event_name == 'push' || inputs.macos != 'none' }}
+    if: ${{ inputs.macos && inputs.macos != 'none' }}
     strategy:
       fail-fast: false
       matrix:
@@ -356,43 +352,6 @@ jobs:
           path: out/*
           if-no-files-found: error
           retention-days: 14
-
-  # GitHub drops a Mac job that finds no free machine within 15 minutes. Start such a job again in a
-  # run of its own, so it does not hold up the other platforms.
-  retry_macos:
-    name: 'macOS: retry when no machine was free'
-    needs: macos
-    # always(), because GitHub counts a dropped job as cancelled and !cancelled() would skip this.
-    if: ${{ always() && !contains(fromJSON('["success", "skipped"]'), needs.macos.result) }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-      checks: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      ATTEMPT: ${{ inputs.attempt || 1 }}
-    steps:
-      - name: Start the dropped builds again
-        run: |
-          if [ "$ATTEMPT" -ge 12 ]; then
-            echo "::error::No Mac machine was free in $ATTEMPT attempts."
-            exit 1
-          fi
-          # Only a job that GitHub dropped says this. One that failed, or that a person cancelled, is
-          # left alone.
-          gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs" --paginate --jq '.jobs[]
-            | select((.name | startswith("macOS: ")) and .conclusion == "cancelled")
-            | [.id, (.name | ltrimstr("macOS: "))] | @tsv' > cancelled.txt
-          # Wait a while, so that a busy day does not fill the list of runs with failed tries.
-          [ ! -s cancelled.txt ] || sleep 900
-          while IFS=$'\t' read -r id arch; do
-            notes=$(gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message')
-            [[ "$notes" == *"not acquired by Runner"* ]] || continue
-            echo "Starting $arch again"
-            gh workflow run all_my_bambu_release.yml --ref "$GITHUB_REF_NAME" -f tag="$TAG" \
-              -f windows=false -f linux=false -f macos="$arch" -f attempt="$((ATTEMPT + 1))"
-          done < cancelled.txt
 
   # Publishes whatever was built, so one failed platform does not hold back the others.
   publish:
