@@ -277,7 +277,8 @@ jobs:
           brew uninstall --ignore-dependencies zstd
           ./BuildMac.sh -d -x -a ${{ matrix.arch }} -t 10.15 -1
           find deps/build/${{ matrix.arch }} -mindepth 1 -maxdepth 1 ! -name BambuStudio_deps -exec rm -rf {} +
-          brew install zstd
+          # A failed download must not throw the finished libraries away.
+          for try in 1 2 3 4 5; do brew install zstd && break || sleep 30; done
 
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
