@@ -2,17 +2,12 @@ name: ALL-MY-BAMBU-CHANGES release
 
 # Builds this branch as installers for Windows, macOS and Linux and publishes them as a GitHub
 # release. It publishes only when run by hand with a release tag, or when a tag that starts with
-# fisheye3d-v is pushed. A change to this file or to the installer builds everything as a test and
-# publishes nothing. A run for a tag that has a release already adds its files to that release.
+# fisheye3d-v is pushed. Run by hand without a tag, it builds as a test and publishes nothing. A run
+# for a tag that has a release already adds its files to that release.
 on:
   push:
-    branches:
-      - ALL-MY-BAMBU-CHANGES
     tags:
       - 'fisheye3d-v*'
-    paths:
-      - '.github/workflows/all_my_bambu_release.yml'
-      - 'packaging/fisheye3d/installer.nsi'
   workflow_dispatch:
     inputs:
       tag:
@@ -74,6 +69,12 @@ jobs:
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
 
+      # Newer versions stop on a source_group call in Bambu's version of Boost.
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: '~4.3.0'
+
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: microsoft/setup-msbuild@v3
 
@@ -112,6 +113,10 @@ jobs:
           path: deps/build/BambuStudio_dep
           key: ${{ needs.deps.outputs.key }}
           fail-on-cache-miss: true
+
+      - uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: '~4.3.0'
 
       - uses: microsoft/setup-msbuild@v3
 
