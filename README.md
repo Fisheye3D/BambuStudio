@@ -1,4 +1,36 @@
 ![image](https://user-images.githubusercontent.com/106916061/179006347-497d24c0-9bd6-45b7-8c49-d5cc8ecfe5d7.png)
+# BambuStudio with Fisheye3D's changes
+
+> [!IMPORTANT]
+> This branch is an **unofficial** build of Bambu Studio with my own fixes and additions. It is not made or supported by Bambu Lab. For the official version, use [bambulab/BambuStudio](https://github.com/bambulab/BambuStudio). If something goes wrong with this version, check whether the official one does it too before you report it to Bambu Lab.
+
+## Fixes
+
+- **Support interface filament** ([#13835](https://github.com/bambulab/BambuStudio/pull/13835)): With "Avoid interface filament for base" on, the base of the support no longer prints with the interface filament.
+- **Extra walls at modifiers** ([#13889](https://github.com/bambulab/BambuStudio/pull/13889)): A modifier that only changes settings such as wall speed no longer adds walls inside the part along its edge. The part of the wall inside the modifier still uses the modifier's settings.
+
+## Additions
+
+Both are off by default.
+
+- **Z contouring** ([#13904](https://github.com/bambulab/BambuStudio/pull/13904)): Smooths the stair steps on domes and other gentle slopes that face up, by changing the nozzle height inside a layer. Turn it on under Quality > Z contouring, in Advanced mode. Originally created by [adob](https://github.com/adob) in [BambuStudio-ZAA](https://github.com/adob/BambuStudio-ZAA), and ported from [OrcaSlicer#12736](https://github.com/OrcaSlicer/OrcaSlicer/pull/12736).
+- **Purge in chute instead of prime tower** ([#13936](https://github.com/bambulab/BambuStudio/pull/13936)): For the H3C and P3C. Keeps a filament off the prime tower, for example a PETG support interface that makes the tower of a PLA print weak. You set how much it purges into the chute, or choose "No purge" to only wipe the nozzle. The options are in the filament settings, in Advanced mode.
+
+## What has been tested
+
+| Change | Tested |
+|---|---|
+| Support interface filament | In the slicer |
+| Extra walls at modifiers | In the slicer and the exported G-code |
+| Z contouring | In the slicer, not printed yet |
+| Purge in chute | Printed on an H3C |
+| No purge | In the slicer, not printed yet |
+| P3C | In the slicer, not printed yet |
+
+All of these are open pull requests to Bambu Lab. The rest of this page is Bambu Lab's own README, and its download links are for the official version.
+
+---
+
 # BambuStudio
 Bambu Studio is a cutting-edge, feature-rich slicing software.  
 It contains project-based workflows, systematically optimized slicing algorithms, and an easy-to-use graphic interface, bringing users an incredibly smooth printing experience.
