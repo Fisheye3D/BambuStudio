@@ -18,8 +18,25 @@ on:
       tag:
         description: 'Release tag, such as fisheye3d-v1. Leave empty to only test the build.'
         default: ''
+      windows:
+        description: 'Windows'
+        type: boolean
+        default: true
+      macos:
+        description: 'macOS'
+        type: choice
+        options: [both, arm64, x86_64, none]
+        default: both
+      attempt:
+        description: 'Filled in by automatic Mac retries'
+        type: number
+        default: 1
+      linux:
+        description: 'Linux'
+        type: boolean
+        default: true
       from_run:
-        description: 'Publish the files of this earlier run (its number) instead of building again'
+        description: 'Also publish the files of this earlier run (its number)'
         default: ''
 
 permissions:
@@ -39,7 +56,7 @@ jobs:
   deps:
     name: 'Windows: build libraries'
     needs: check
-    if: ${{ !inputs.from_run }}
+    if: ${{ github.event_name == 'push' || inputs.windows }}
     runs-on: windows-latest
     outputs:
       key: ${{ steps.key.outputs.key }}
@@ -170,7 +187,7 @@ jobs:
   linux:
     name: 'Linux: build AppImage'
     needs: check
-    if: ${{ !inputs.from_run }}
+    if: ${{ github.event_name == 'push' || inputs.linux }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -225,11 +242,11 @@ jobs:
   macos:
     name: 'macOS: ${{ matrix.arch }}'
     needs: check
-    if: ${{ !inputs.from_run }}
+    if: ${{ github.event_name == 'push' || inputs.macos != 'none' }}
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64, x86_64]
+        arch: ${{ fromJSON(inputs.macos == 'arm64' && '["arm64"]' || inputs.macos == 'x86_64' && '["x86_64"]' || '["arm64", "x86_64"]') }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -312,11 +329,46 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # GitHub drops a Mac job that finds no free machine within 15 minutes. Start such a job again in a
+  # run of its own, so it does not hold up the other platforms.
+  retry_macos:
+    name: 'macOS: retry when no machine was free'
+    needs: macos
+    # always(), because GitHub counts a dropped job as cancelled and !cancelled() would skip this.
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && !contains(fromJSON('["success", "skipped"]'), needs.macos.result) }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ATTEMPT: ${{ inputs.attempt || 1 }}
+    steps:
+      - name: Start the dropped builds again
+        run: |
+          if [ "$ATTEMPT" -ge 12 ]; then
+            echo "::error::No Mac machine was free in $ATTEMPT attempts."
+            exit 1
+          fi
+          # Only a job that GitHub dropped says this. One that failed, or that a person cancelled, is
+          # left alone.
+          gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs" --paginate --jq '.jobs[]
+            | select((.name | startswith("macOS: ")) and .conclusion == "cancelled")
+            | [.id, (.name | ltrimstr("macOS: "))] | @tsv' > cancelled.txt
+          while IFS=$'\t' read -r id arch; do
+            notes=$(gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message')
+            [[ "$notes" == *"not acquired by Runner"* ]] || continue
+            echo "Starting $arch again"
+            gh workflow run all_my_bambu_release.yml --ref "$GITHUB_REF_NAME" -f tag="$TAG" \
+              -f windows=false -f linux=false -f macos="$arch" -f attempt="$((ATTEMPT + 1))"
+          done < cancelled.txt
+
   # Publishes whatever was built, so one failed platform does not hold back the others.
   publish:
-    name: Publish release
+    name: Publish pre-release
     needs: [check, windows, linux, macos]
-    if: ${{ always() && needs.check.result == 'success' && (inputs.tag || github.ref_type == 'tag') }}
+    if: ${{ always() && needs.check.result == 'success' && (inputs.tag || github.ref_type == 'tag') && (needs.windows.result == 'success' || needs.linux.result == 'success' || needs.macos.result == 'success' || inputs.from_run) }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -347,7 +399,14 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          run-id: ${{ inputs.from_run || github.run_id }}
+          pattern: fisheye3d-*
+          merge-multiple: true
+          path: out
+
+      - if: inputs.from_run
+        uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ inputs.from_run }}
           github-token: ${{ github.token }}
           pattern: fisheye3d-*
           merge-multiple: true
@@ -360,7 +419,7 @@ jobs:
             # The tag goes on the code that was built.
             commit=$GITHUB_SHA
             if [ -n "$FROM_RUN" ]; then commit=$(gh api "repos/$GH_REPO/actions/runs/$FROM_RUN" --jq .head_sha); fi
-            gh release create "$TAG" --target "$commit" --latest --title "Bambu Studio Fisheye3D (${TAG#fisheye3d-})" \
+            gh release create "$TAG" --target "$commit" --prerelease --title "Bambu Studio Fisheye3D (${TAG#fisheye3d-})" \
               --notes-file packaging/fisheye3d/release-notes.md
           fi
           gh release upload "$TAG" --clobber -- out/*
