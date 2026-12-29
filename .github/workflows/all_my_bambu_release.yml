@@ -28,9 +28,8 @@ on:
         default: 1
       linux:
         description: 'Linux'
-        type: choice
-        options: [both, x86_64, aarch64, none]
-        default: both
+        type: boolean
+        default: true
       from_run:
         description: 'Also publish the files of this earlier run (its number)'
         default: ''
@@ -152,7 +151,7 @@ jobs:
           Expand-Archive $zip $env:RUNNER_TEMP
           $ver = [regex]::Match((Get-Content version.inc -Raw), 'set\(SLIC3R_VERSION "(.*?)"\)').Groups[1].Value
           mkdir out
-          & "$env:RUNNER_TEMP\nsis-$env:NSIS_VERSION\makensis.exe" /V2 "/DSOURCE=$pwd\install-dir" "/DOUTPUT=$pwd\out\BambuStudio-Fisheye3D_Windows_Installer_V${ver}_x64.exe" "/DVERSION=$ver" packaging\fisheye3d\installer.nsi
+          & "$env:RUNNER_TEMP\nsis-$env:NSIS_VERSION\makensis.exe" /V2 "/DSOURCE=$pwd\install-dir" "/DOUTPUT=$pwd\out\BambuStudio-Fisheye3D_Windows_V${ver}_x64_Installer.exe" "/DVERSION=$ver" packaging\fisheye3d\installer.nsi
           exit $LASTEXITCODE
 
       # Kept even when the check below fails. Publishing only takes names that start with fisheye3d-.
@@ -191,14 +190,10 @@ jobs:
           retention-days: 14
 
   linux:
-    name: 'Linux: ${{ matrix.arch }}'
+    name: 'Linux: build AppImage'
     needs: check
-    if: ${{ github.event_name == 'push' || inputs.linux != 'none' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: ${{ fromJSON(inputs.linux == 'x86_64' && '["x86_64"]' || inputs.linux == 'aarch64' && '["aarch64"]' || '["x86_64", "aarch64"]') }}
-    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    if: ${{ github.event_name == 'push' || inputs.linux }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
 
@@ -211,7 +206,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: deps/build/destdir
-          key: all-my-bambu-linux-${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}-${{ hashFiles('deps/**') }}
+          key: all-my-bambu-linux-x64-${{ hashFiles('deps/**') }}
 
       # The same steps as in build_deps.yml and build_bambu.yml.
       - name: Build libraries
@@ -231,7 +226,7 @@ jobs:
           ./BuildLinux.sh -isfr
           mkdir out
           version=$(sed -n 's/^set(SLIC3R_VERSION "\(.*\)")$/\1/p' version.inc)
-          mv build/BambuStudio_ubu64.AppImage "out/BambuStudio-Fisheye3D_Linux_V${version}_${{ matrix.arch }}.AppImage"
+          mv build/BambuStudio_ubu64.AppImage "out/BambuStudio-Fisheye3D_Linux_V${version}_x86_64.AppImage"
 
       # Codes from 126 up mean that it could not start or that it crashed.
       - name: Check that the program starts
@@ -244,7 +239,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: fisheye3d-linux-${{ matrix.arch }}
+          name: fisheye3d-linux
           path: out/*
           if-no-files-found: error
           retention-days: 14
@@ -372,7 +367,7 @@ jobs:
             [[ "$notes" == *"not acquired by Runner"* ]] || continue
             echo "Starting $arch again"
             gh workflow run all_my_bambu_release.yml --ref "$GITHUB_REF_NAME" -f tag="$TAG" \
-              -f windows=false -f linux=none -f macos="$arch" -f attempt="$((ATTEMPT + 1))"
+              -f windows=false -f linux=false -f macos="$arch" -f attempt="$((ATTEMPT + 1))"
           done < cancelled.txt
 
   # Publishes whatever was built, so one failed platform does not hold back the others.
@@ -433,8 +428,4 @@ jobs:
             gh release create "$TAG" --target "$commit" --prerelease --title "Bambu Studio Fisheye3D (${TAG#fisheye3d-})" \
               --notes-file packaging/fisheye3d/release-notes.md
           fi
-          cd out
-          sha256sum -- * > ../new.txt
-          gh release download "$TAG" --pattern SHA256SUMS.txt --dir .. 2> /dev/null || touch ../SHA256SUMS.txt
-          awk 'NR == FNR { new[$2]; print; next } !($2 in new)' ../new.txt ../SHA256SUMS.txt | sort -k2 > SHA256SUMS.txt
-          gh release upload "$TAG" --clobber -- *
+          gh release upload "$TAG" --clobber -- out/*

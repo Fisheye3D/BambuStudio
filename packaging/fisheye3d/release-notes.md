@@ -4,11 +4,10 @@ An unofficial build of Bambu Studio with my own changes. It is not made or suppo
 
 | Computer | File |
 |---|---|
-| Windows, 64-bit | `..._Windows_Installer_..._x64.exe` |
+| Windows, 64-bit | `..._Windows_..._Installer.exe` |
 | Mac with an M-series chip | `..._Mac_..._AppleSilicon.dmg` |
 | Intel Mac | `..._Mac_..._Intel.dmg` |
-| Linux PC | `..._Linux_..._x86_64.AppImage` |
-| Linux on ARM64 | `..._Linux_..._aarch64.AppImage` |
+| Linux PC, 64-bit | `..._Linux_..._x86_64.AppImage` |
 
 If your computer isn't listed under Assets, that build isn't ready yet. None of these are signed with a paid developer certificate, so your computer may warn you the first time.
 
