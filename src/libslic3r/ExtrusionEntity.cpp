@@ -33,12 +33,15 @@ void ExtrusionPath::clip_end(double distance)
 
 void ExtrusionPath::simplify(double tolerance)
 {
-    this->polyline.simplify(tolerance);
+    // Contoured paths were simplified together with their Z profile.
+    if (! this->z_contour)
+        this->polyline.simplify(tolerance);
 }
 
 void ExtrusionPath::simplify_by_fitting_arc(double tolerance)
 {
-    this->polyline.simplify_by_fitting_arc(tolerance);
+    if (! this->z_contour)
+        this->polyline.simplify_by_fitting_arc(tolerance);
 }
 
 double ExtrusionPath::length() const
@@ -280,6 +283,7 @@ void ExtrusionLoop::split_at(const Point &point, bool prefer_non_overhang, const
     ExtrusionPath p2(path.overhang_degree, path.curve_degree, path.role(), path.mm3_per_mm, path.width, path.height);
     p1.set_region_id(path.get_region_id());
     p2.set_region_id(path.get_region_id());
+    p1.z_contour = p2.z_contour = path.z_contour;
     path.polyline.split_at(p, &p1.polyline, &p2.polyline);
     
     if (this->paths.size() == 1) {
